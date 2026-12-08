@@ -1,0 +1,32 @@
+# 방탈출 빈자리 알리미 설정
+# 이 파일만 고치면 됩니다. (# 뒤는 설명)
+
+[filter]
+days_ahead = 14          # 오늘부터 며칠 뒤까지 볼지
+weekdays = []            # 원하는 요일만: [5, 6] = 토·일 (월=0 … 일=6). 비우면 전체
+time_from = "00:00"      # 이 시간 이후 회차만
+time_to   = "23:59"      # 이 시간 이전 회차만
+
+# ---- 감시할 테마 목록 (필요 없으면 enabled = false) ----
+
+[[themes]]
+name = "깜방탈출 (제로월드 홍대)"
+enabled = true
+type = "zeroworld"
+zizum_num = 5            # 제로월드 홍대점
+theme_num = 35           # 깜방탈출
+url = "https://zeroworldkorea.com/layout/res/home.php?go=rev.make&s_subj=A"
+
+[[themes]]
+name = "게임의 법칙 (티켓투이스케이프)"
+enabled = true
+type = "naver"
+business_id = "1465742"
+item_id = "6974789"
+
+[[themes]]
+name = "붐붐박사의 폭죽놀이 유토피아 (채널27 버터플라이)"
+enabled = true
+type = "naver"
+business_id = "1498729"
+item_id = "7193259"

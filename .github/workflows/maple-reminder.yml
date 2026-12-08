@@ -1,0 +1,25 @@
+name: 메이플 이스케이프 예약 오픈 알림
+
+on:
+  schedule:
+    - cron: "50 0 * * 1"       # 매주 월요일 09:50 (한국시간) — 10시 YES24 예약 오픈 10분 전
+  workflow_dispatch:
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: >
+          python checker.py --message
+          "🍁 10분 뒤 10:00에 메이플스토리 이스케이프 예약이 열려요!\n
+          YES24 로그인해두고 대기하세요\n
+          https://ticket.yes24.com/New/Genre/GenreBridge.aspx?genre=15460&id=1563"

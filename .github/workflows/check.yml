@@ -1,0 +1,43 @@
+name: 방탈출 빈자리 체크
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"      # 5분마다 실행 (GitHub 최소 간격)
+  workflow_dispatch:            # Actions 탭에서 수동 실행 버튼
+
+concurrency:
+  group: escape-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 지난번에 본 빈자리 목록 불러오기 (같은 빈자리로 알림 반복 방지)
+      - uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: escape-state-${{ github.run_id }}
+          restore-keys: escape-state-
+
+      # 한 번 실행될 때 약 1분 30초 간격으로 3번 체크 → 5분 안에 3번 확인
+      - name: 빈자리 체크
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: python checker.py --loop 3 --interval 60
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: state.json
+          key: escape-state-${{ github.run_id }}

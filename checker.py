@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""방탈출 빈자리 알리미.
+
+config.toml 에 적힌 테마들의 예약 현황을 조회해서
+새로 생긴 빈자리가 있으면 ntfy / 텔레그램으로 알려줍니다.
+
+사용법:
+  python checker.py                      # 한 번 체크
+  python checker.py --loop 5 --interval 60   # 60초 간격으로 5번 체크
+  python checker.py --test-notify        # 알림 테스트
+  python checker.py --message "내용"     # 아무 메시지나 보내기
+  python checker.py --dry-run            # 알림 없이 결과만 출력
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import html
+import json
+import os
+import re
+import sys
+import time
+import tomllib
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+KST = ZoneInfo("Asia/Seoul")
+ROOT = Path(__file__).resolve().parent
+STATE_FILE = ROOT / "state.json"
+UA = "Mozilla/5.0 (escape-alert; personal availability checker)"
+WEEKDAY_KO = "월화수목금토일"
+
+
+# ---------------------------------------------------------------- http utils
+def http(url: str, data: bytes | None = None, headers: dict | None = None, timeout: int = 20) -> str:
+    h = {"User-Agent": UA}
+    h.update(headers or {})
+    req = urllib.request.Request(url, data=data, headers=h)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "ignore")
+
+
+# ---------------------------------------------------------------- fetchers
+# 각 fetcher 는 해당 날짜의 "예약 가능한 시간" 목록 ["HH:MM", ...] 을 돌려준다.
+# 예약이 아직 안 열린 날이면 None.
+
+def fetch_zeroworld(theme: dict, day: dt.date) -> list[str] | None:
+    body = urllib.parse.urlencode({
+        "act": "theme_time_list",
+        "zizum_num": theme["zizum_num"],
+        "rev_days": day.isoformat(),
+        "theme_num": theme["theme_num"],
+    }).encode()
+    text = http("https://zeroworldkorea.com/core/res/rev.make.sel.php", body,
+                {"Content-Type": "application/x-www-form-urlencoded"})
+    if "choice-time__time" not in text:
+        return None
+    # 가능한 회차: class="choice-time__time" href=...>HH:MM</a>
+    # 마감 회차:   class="choice-time__time disable">HH:MM</a>
+    return re.findall(r'class="choice-time__time"\s+href="[^"]*">\s*(\d{1,2}:\d{2})', text)
+
+
+NAVER_QUERY = """query hourlySchedule($scheduleParams: ScheduleParams) {
+  schedule(input: $scheduleParams) { bizItemSchedule { hourly {
+    unitStartTime unitBookingCount unitStock isUnitSaleDay isUnitBusinessDay
+  } } } }"""
+
+
+def fetch_naver(theme: dict, day: dt.date) -> list[str] | None:
+    d = day.isoformat()
+    payload = {
+        "operationName": "hourlySchedule",
+        "query": NAVER_QUERY,
+        "variables": {"scheduleParams": {
+            "businessTypeId": 12,
+            "businessId": str(theme["business_id"]),
+            "bizItemId": str(theme["item_id"]),
+            "startDateTime": f"{d}T00:00:00",
+            "endDateTime": f"{d}T23:59:59",
+            "fixedTime": True,
+            "includesHolidaySchedules": True,
+        }},
+    }
+    text = http("https://m.booking.naver.com/graphql?opName=hourlySchedule",
+                json.dumps(payload).encode(), {"Content-Type": "application/json"})
+    sched = (json.loads(text).get("data") or {}).get("schedule") or {}
+    hourly = (sched.get("bizItemSchedule") or {}).get("hourly")
+    if not hourly:
+        return None
+    out = []
+    for s in hourly:
+        if not (s.get("isUnitSaleDay") and s.get("isUnitBusinessDay", True)):
+            continue
+        if (s.get("unitStock") or 0) - (s.get("unitBookingCount") or 0) > 0:
+            out.append(s["unitStartTime"][11:16])
+    return out
+
+
+FETCHERS = {"zeroworld": fetch_zeroworld, "naver": fetch_naver}
+
+
+def booking_url(theme: dict) -> str:
+    if theme.get("url"):
+        return theme["url"]
+    if theme["type"] == "naver":
+        return f"https://m.booking.naver.com/booking/12/bizes/{theme['business_id']}/items/{theme['item_id']}"
+    return ""
+
+
+# ---------------------------------------------------------------- notify
+def notify(title: str, message: str, click: str = "") -> None:
+    sent = False
+    topic = os.environ.get("NTFY_TOPIC", "").strip()
+    if topic:
+        server = os.environ.get("NTFY_SERVER", "https://ntfy.sh").rstrip("/")
+        headers = {"Title": _rfc2047(title), "Tags": "door,bell", "Priority": "high"}
+        if click:
+            headers["Click"] = click
+        try:
+            http(f"{server}/{urllib.parse.quote(topic)}", message.encode("utf-8"), headers)
+            sent = True
+        except Exception as e:  # noqa: BLE001
+            print(f"[ntfy 실패] {e}", file=sys.stderr)
+
+    token = os.environ.get("TELEGRAM_TOKEN", "").strip()
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if token and chat:
+        text = f"🔔 {title}\n\n{message}" + (f"\n\n👉 {click}" if click else "")
+        body = urllib.parse.urlencode({"chat_id": chat, "text": text,
+                                       "disable_web_page_preview": "true"}).encode()
+        try:
+            http(f"https://api.telegram.org/bot{token}/sendMessage", body)
+            sent = True
+        except Exception as e:  # noqa: BLE001
+            print(f"[텔레그램 실패] {e}", file=sys.stderr)
+
+    hook = os.environ.get("DISCORD_WEBHOOK", "").strip()
+    if hook:
+        embed = {"title": f"🔔 {title}"[:256], "description": message[:4000], "color": 0xF2A623}
+        if click:
+            embed["url"] = click
+            embed["description"] += f"\n\n[👉 예약하러 가기]({click})"
+        payload = {"username": "방탈출 빈자리 알리미", "embeds": [embed]}
+        try:
+            http(hook, json.dumps(payload).encode(), {"Content-Type": "application/json"})
+            sent = True
+        except Exception as e:  # noqa: BLE001
+            print(f"[디스코드 실패] {e}", file=sys.stderr)
+
+    if not sent:
+        print("[알림 설정 없음 → 화면에만 출력]")
+    print(f"=== {title}\n{message}\n{click}\n")
+
+
+def _rfc2047(s: str) -> str:
+    """HTTP 헤더에 한글 제목을 넣기 위한 인코딩 (ntfy 지원)."""
+    import base64
+    return "=?UTF-8?B?" + base64.b64encode(s.encode("utf-8")).decode() + "?="
+
+
+# ---------------------------------------------------------------- core
+def load_config() -> dict:
+    with open(ROOT / "config.toml", "rb") as f:
+        return tomllib.load(f)
+
+
+def load_state() -> dict:
+    if STATE_FILE.exists():
+        try:
+            return json.loads(STATE_FILE.read_text())
+        except Exception:  # noqa: BLE001
+            pass
+    return {}
+
+
+def slot_ok(day: dt.date, hhmm: str, flt: dict, now: dt.datetime) -> bool:
+    if flt.get("weekdays") and day.weekday() not in flt["weekdays"]:
+        return False
+    if not (flt.get("time_from", "00:00") <= hhmm <= flt.get("time_to", "23:59")):
+        return False
+    h, m = map(int, hhmm.split(":"))
+    return dt.datetime.combine(day, dt.time(h, m), KST) > now
+
+
+def check_once(cfg: dict, state: dict, dry_run: bool) -> dict:
+    flt = cfg.get("filter", {})
+    now = dt.datetime.now(KST)
+    today = now.date()
+    days = [today + dt.timedelta(days=i) for i in range(int(flt.get("days_ahead", 14)) + 1)]
+    first_run = not state
+    new_state = dict(state)
+
+    for theme in cfg.get("themes", []):
+        if not theme.get("enabled", True):
+            continue
+        name, fetch = theme["name"], FETCHERS[theme["type"]]
+        avail: list[str] = []
+        try:
+            closed_streak = 0
+            for day in days:
+                times = fetch(theme, day)
+                if times is None:          # 아직 예약 안 열린 날
+                    closed_streak += 1
+                    if closed_streak >= 3:  # 3일 연속 안 열렸으면 그 뒤도 안 열림
+                        break
+                    continue
+                closed_streak = 0
+                avail += [f"{day.isoformat()} {t}" for t in times if slot_ok(day, t, flt, now)]
+                time.sleep(0.3)            # 예약 서버에 부담 주지 않게
+        except Exception as e:  # noqa: BLE001
+            print(f"[{name}] 조회 실패 → 이번 회차 건너뜀: {e}", file=sys.stderr)
+            continue
+
+        prev = set(state.get(name, []))
+        new = sorted(set(avail) - prev)
+        new_state[name] = sorted(set(avail))
+        print(f"[{now:%H:%M:%S}] {name}: 빈자리 {len(avail)}개 (새로 생김 {len(new)}개)")
+
+        if new and not dry_run and not (first_run and os.environ.get("QUIET_FIRST_RUN")):
+            lines = [fmt_slot(s) for s in new[:15]]
+            if len(new) > 15:
+                lines.append(f"…외 {len(new) - 15}개")
+            notify(f"빈자리! {name}", "\n".join(lines), booking_url(theme))
+
+    return new_state
+
+
+def fmt_slot(s: str) -> str:
+    d, t = s.split()
+    day = dt.date.fromisoformat(d)
+    return f"{day.month}/{day.day}({WEEKDAY_KO[day.weekday()]}) {t}"
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--loop", type=int, default=1, help="몇 번 반복 체크할지")
+    ap.add_argument("--interval", type=int, default=60, help="반복 간격(초)")
+    ap.add_argument("--dry-run", action="store_true", help="알림 없이 출력만")
+    ap.add_argument("--test-notify", action="store_true")
+    ap.add_argument("--message", help="이 메시지를 알림으로 보내고 종료")
+    a = ap.parse_args()
+
+    if a.test_notify:
+        notify("방탈출 알리미 테스트", "알림이 잘 오네요! 🎉")
+        return
+    if a.message:
+        msg = "\n".join(line.strip() for line in a.message.replace("\\n", "\n").split("\n"))
+        notify("방탈출 알리미", msg)
+        return
+
+    cfg = load_config()
+    state = load_state()
+    for i in range(a.loop):
+        state = check_once(cfg, state, a.dry_run)
+        STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=1))
+        if i < a.loop - 1:
+            time.sleep(a.interval)
+
+
+if __name__ == "__main__":
+    main()
