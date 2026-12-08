@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import html
 import json
 import os
 import re
@@ -111,8 +110,15 @@ def booking_url(theme: dict) -> str:
 
 
 # ---------------------------------------------------------------- notify
-def notify(title: str, message: str, click: str = "") -> None:
+def notify(title: str, message: str, click: str = "", slots: list[str] | None = None,
+           theme: str = "") -> None:
+    """알림 보내기. slots 가 있으면 주말·공휴일 강조 + 표 이미지를 붙인다."""
+    from render import day_label, day_tag, group_slots, render_table, text_lines
+
+    if slots:
+        message = "\n".join(text_lines(slots))
     sent = False
+
     topic = os.environ.get("NTFY_TOPIC", "").strip()
     if topic:
         server = os.environ.get("NTFY_SERVER", "https://ntfy.sh").rstrip("/")
@@ -139,13 +145,8 @@ def notify(title: str, message: str, click: str = "") -> None:
 
     hook = os.environ.get("DISCORD_WEBHOOK", "").strip()
     if hook:
-        embed = {"title": f"🔔 {title}"[:256], "description": message[:4000], "color": 0xF2A623}
-        if click:
-            embed["url"] = click
-            embed["description"] += f"\n\n[👉 예약하러 가기]({click})"
-        payload = {"username": "방탈출 빈자리 알리미", "embeds": [embed]}
         try:
-            http(hook, json.dumps(payload).encode(), {"Content-Type": "application/json"})
+            send_discord(hook, title, message, click, slots, theme)
             sent = True
         except Exception as e:  # noqa: BLE001
             print(f"[디스코드 실패] {e}", file=sys.stderr)
@@ -153,6 +154,53 @@ def notify(title: str, message: str, click: str = "") -> None:
     if not sent:
         print("[알림 설정 없음 → 화면에만 출력]")
     print(f"=== {title}\n{message}\n{click}\n")
+
+
+def send_discord(hook: str, title: str, message: str, click: str,
+                 slots: list[str] | None, theme: str) -> None:
+    from render import day_label, day_tag, group_slots, render_table
+
+    embed: dict = {"title": f"🔔 {title}"[:256], "color": 0xF2A623}
+    if click:
+        embed["url"] = click
+    png = None
+    if slots:
+        groups = group_slots(slots)
+        special = [d for d in groups if day_tag(d)]
+        n_special = sum(len(groups[d]) for d in special)
+        desc = f"새 빈자리 **{len(slots)}개**"
+        if special:
+            embed["color"] = 0xE5484D
+            desc += f"\n🔴 **주말·공휴일 {n_special}자리!**"
+        fields = []
+        for day, times in groups.items():
+            tag = day_tag(day)
+            name = f"🔴 {day_label(day)} · {tag}" if tag else f"⚪ {day_label(day)}"
+            fields.append({"name": name[:256], "value": " ".join(f"`{t}`" for t in times)[:1024],
+                           "inline": False})
+        embed["fields"] = fields[:25]
+        if click:
+            desc += f"\n[👉 예약하러 가기]({click})"
+        embed["description"] = desc
+        png = render_table(theme or title, slots)
+        if png:
+            embed["image"] = {"url": "attachment://slots.png"}
+    else:
+        embed["description"] = message[:4000] + (f"\n\n[👉 바로가기]({click})" if click else "")
+
+    payload = {"username": "방탈출 빈자리 알리미", "embeds": [embed]}
+    if not png:
+        http(hook, json.dumps(payload).encode(), {"Content-Type": "application/json"})
+        return
+    boundary = "----escapealert" + str(int(time.time() * 1000))
+    parts = [
+        (f'--{boundary}\r\nContent-Disposition: form-data; name="payload_json"\r\n'
+         f'Content-Type: application/json\r\n\r\n').encode() + json.dumps(payload).encode() + b"\r\n",
+        (f'--{boundary}\r\nContent-Disposition: form-data; name="files[0]"; filename="slots.png"\r\n'
+         f'Content-Type: image/png\r\n\r\n').encode() + png + b"\r\n",
+        f"--{boundary}--\r\n".encode(),
+    ]
+    http(hook, b"".join(parts), {"Content-Type": f"multipart/form-data; boundary={boundary}"})
 
 
 def _rfc2047(s: str) -> str:
@@ -220,10 +268,7 @@ def check_once(cfg: dict, state: dict, dry_run: bool) -> dict:
         print(f"[{now:%H:%M:%S}] {name}: 빈자리 {len(avail)}개 (새로 생김 {len(new)}개)")
 
         if new and not dry_run and not (first_run and os.environ.get("QUIET_FIRST_RUN")):
-            lines = [fmt_slot(s) for s in new[:15]]
-            if len(new) > 15:
-                lines.append(f"…외 {len(new) - 15}개")
-            notify(f"빈자리! {name}", "\n".join(lines), booking_url(theme))
+            notify(f"빈자리! {name}", "", booking_url(theme), slots=new, theme=name)
 
     return new_state
 

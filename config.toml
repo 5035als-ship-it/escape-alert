@@ -30,3 +30,12 @@ enabled = true
 type = "naver"
 business_id = "1498729"
 item_id = "7193259"
+
+# ---- 메이플스토리 이스케이프 (YES24) : 맥북에서 maple_browser.py 로 체크 ----
+[maple]
+enabled = true
+interval_min = 10        # 체크 간격(분). 너무 줄이면 YES24에서 막힐 수 있어요
+headless = false         # true 로 바꾸면 크롬 창 없이 백그라운드로
+delay_ms = 400           # 요청 사이 쉬는 시간
+# 60007 무릉도장 / 60078 헌티드 맨션 / 60080 에델슈타인 / 60081 루디브리엄? / 60082 루디브리엄?
+perf_ids = [60007, 60078, 60080, 60081, 60082]

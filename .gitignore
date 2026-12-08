@@ -1,2 +1,7 @@
 state.json
 __pycache__/
+.env
+maple_state.json
+.chrome-profile/
+.venv/
+logs/

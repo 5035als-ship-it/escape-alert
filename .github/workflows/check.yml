@@ -20,6 +20,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: 패키지 설치 (공휴일 달력, 표 이미지)
+        run: pip install -q holidays pillow
+
       # 지난번에 본 빈자리 목록 불러오기 (같은 빈자리로 알림 반복 방지)
       - uses: actions/cache/restore@v4
         with:
