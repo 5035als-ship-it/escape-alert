@@ -289,7 +289,11 @@ def main() -> None:
     a = ap.parse_args()
 
     if a.test_notify:
-        notify("방탈출 알리미 테스트", "알림이 잘 오네요! 🎉")
+        today = dt.datetime.now(KST).date()
+        sample = [f"{today + dt.timedelta(days=i)} {h}" for i in range(1, 8) for h in ("11:00", "19:30")
+                  if (today + dt.timedelta(days=i)).weekday() in (2, 4, 5, 6)]
+        notify("[테스트] 방탈출 알리미 예시", "", "https://github.com", slots=sample,
+               theme="예시 테마 (테스트 알림)")
         return
     if a.message:
         msg = "\n".join(line.strip() for line in a.message.replace("\\n", "\n").split("\n"))
