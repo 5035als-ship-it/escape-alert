@@ -283,6 +283,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--loop", type=int, default=1, help="몇 번 반복 체크할지")
     ap.add_argument("--interval", type=int, default=60, help="반복 간격(초)")
+    ap.add_argument("--minutes", type=float, default=0, help="이 시간(분) 동안 계속 반복 체크")
     ap.add_argument("--dry-run", action="store_true", help="알림 없이 출력만")
     ap.add_argument("--test-notify", action="store_true")
     ap.add_argument("--message", help="이 메시지를 알림으로 보내고 종료")
@@ -302,11 +303,21 @@ def main() -> None:
 
     cfg = load_config()
     state = load_state()
-    for i in range(a.loop):
-        state = check_once(cfg, state, a.dry_run)
-        STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=1))
-        if i < a.loop - 1:
-            time.sleep(a.interval)
+    end = time.time() + a.minutes * 60
+    i = 0
+    while True:
+        try:
+            state = check_once(cfg, state, a.dry_run)
+            STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=1))
+        except Exception as e:  # noqa: BLE001  한 번 실패해도 다음 체크는 계속
+            print(f"체크 중 오류: {e}", file=sys.stderr)
+        i += 1
+        if a.minutes:
+            if time.time() + a.interval >= end:
+                break
+        elif i >= a.loop:
+            break
+        time.sleep(a.interval)
 
 
 if __name__ == "__main__":
