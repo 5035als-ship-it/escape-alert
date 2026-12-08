@@ -39,13 +39,13 @@ def day_label(day: dt.date) -> str:
     return f"{day.month}/{day.day}({WEEKDAY_KO[day.weekday()]})"
 
 
-def text_lines(slots: list[str]) -> list[str]:
+def text_lines(slots: list[str], sold_out: bool = False) -> list[str]:
     """텔레그램/ntfy용 텍스트. 주말·공휴일은 🔴로 강조."""
     lines = []
     for day, times in group_slots(slots).items():
         tag = day_tag(day)
         mark = f"🔴 {day_label(day)} [{tag}]" if tag else f"⚪ {day_label(day)}"
-        lines.append(f"{mark}  {' · '.join(times)}")
+        lines.append(f"{'❌ ' if sold_out else ''}{mark}  {' · '.join(times)}")
     return lines
 
 
@@ -59,7 +59,7 @@ def _font(size: int, bold: bool = False):
         return ImageFont.load_default()
 
 
-def render_table(theme: str, slots: list[str]) -> bytes | None:
+def render_table(theme: str, slots: list[str], sold_out: bool = False) -> bytes | None:
     """빈자리 표를 PNG로. Pillow가 없으면 None."""
     try:
         from PIL import Image, ImageDraw
@@ -85,10 +85,11 @@ def render_table(theme: str, slots: list[str]) -> bytes | None:
 
     # 헤더
     d.rectangle([0, 0, W, HEADER - 14], fill="#1F2430")
-    d.text((PAD, 20), "빈자리 알림", font=_font(16, True), fill="#F2A623")
+    d.text((PAD, 20), "매진 알림" if sold_out else "빈자리 알림", font=_font(16, True),
+           fill="#9CA3AF" if sold_out else "#F2A623")
     d.text((PAD, 46), theme, font=_font(24, True), fill="#FFFFFF")
     special = sum(len(t) for day, t, _ in rows if day_tag(day))
-    summary = f"새 빈자리 {len(slots)}개" + (f"  ·  주말/공휴일 {special}개" if special else "")
+    summary = (f"매진 {len(slots)}개" if sold_out else f"새 빈자리 {len(slots)}개") + (f"  ·  주말/공휴일 {special}개" if special else "")
     sw = d.textlength(summary, font=_font(15, True))
     d.text((W - PAD - sw, 24), summary, font=_font(15, True), fill="#FF8A8A" if special else "#C9CED8")
 
@@ -120,11 +121,15 @@ def render_table(theme: str, slots: list[str]) -> bytes | None:
                                 fill="#FFFFFF" if tag else "#F3F5F9",
                                 outline="#E5484D" if tag else "#D5DAE3", width=2 if tag else 1)
             d.text((x + CHIP_W / 2, yy + CHIP_H / 2), t, font=_font(17, True),
-                   fill=color, anchor="mm")
+                   fill="#9CA3AF" if sold_out else color, anchor="mm")
+            if sold_out:  # 취소선
+                tw = d.textlength(t, font=_font(17, True))
+                d.line([x + CHIP_W / 2 - tw / 2 - 3, yy + CHIP_H / 2, x + CHIP_W / 2 + tw / 2 + 3,
+                        yy + CHIP_H / 2], fill="#6B7280", width=2)
         y += h
         d.line([0, y, W, y], fill="#E6E8EE", width=1)
 
-    d.text((PAD, H - 28), "빨간 줄 = 주말·공휴일", font=_font(13), fill="#8A90A0", anchor="lm")
+    d.text((PAD, H - 28), "빨간 줄 = 주말·공휴일" + ("  ·  줄 그어진 시간 = 방금 매진" if sold_out else ""), font=_font(13), fill="#8A90A0", anchor="lm")
     buf = io.BytesIO()
     img.save(buf, "PNG", optimize=True)
     return buf.getvalue()

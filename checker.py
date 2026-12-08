@@ -111,12 +111,12 @@ def booking_url(theme: dict) -> str:
 
 # ---------------------------------------------------------------- notify
 def notify(title: str, message: str, click: str = "", slots: list[str] | None = None,
-           theme: str = "") -> None:
+           theme: str = "", sold_out: bool = False) -> None:
     """알림 보내기. slots 가 있으면 주말·공휴일 강조 + 표 이미지를 붙인다."""
     from render import day_label, day_tag, group_slots, render_table, text_lines
 
     if slots:
-        message = "\n".join(text_lines(slots))
+        message = "\n".join(text_lines(slots, sold_out))
     sent = False
 
     topic = os.environ.get("NTFY_TOPIC", "").strip()
@@ -146,7 +146,7 @@ def notify(title: str, message: str, click: str = "", slots: list[str] | None = 
     hook = os.environ.get("DISCORD_WEBHOOK", "").strip()
     if hook:
         try:
-            send_discord(hook, title, message, click, slots, theme)
+            send_discord(hook, title, message, click, slots, theme, sold_out)
             sent = True
         except Exception as e:  # noqa: BLE001
             print(f"[디스코드 실패] {e}", file=sys.stderr)
@@ -157,10 +157,11 @@ def notify(title: str, message: str, click: str = "", slots: list[str] | None = 
 
 
 def send_discord(hook: str, title: str, message: str, click: str,
-                 slots: list[str] | None, theme: str) -> None:
+                 slots: list[str] | None, theme: str, sold_out: bool = False) -> None:
     from render import day_label, day_tag, group_slots, render_table
 
-    embed: dict = {"title": f"🔔 {title}"[:256], "color": 0xF2A623}
+    embed: dict = {"title": (f"❌ {title}" if sold_out else f"🔔 {title}")[:256],
+                   "color": 0x6B7280 if sold_out else 0xF2A623}
     if click:
         embed["url"] = click
     png = None
@@ -168,21 +169,25 @@ def send_discord(hook: str, title: str, message: str, click: str,
         groups = group_slots(slots)
         special = [d for d in groups if day_tag(d)]
         n_special = sum(len(groups[d]) for d in special)
-        desc = f"새 빈자리 **{len(slots)}개**"
-        if special:
+        desc = (f"지난번까지 비어 있던 자리 **{len(slots)}개가 매진**됐어요" if sold_out
+                else f"새 빈자리 **{len(slots)}개**")
+        if special and sold_out:
+            desc += f"\n(주말·공휴일 {n_special}자리 포함)"
+        elif special:
             embed["color"] = 0xE5484D
             desc += f"\n🔴 **주말·공휴일 {n_special}자리!**"
         fields = []
         for day, times in groups.items():
             tag = day_tag(day)
             name = f"🔴 {day_label(day)} · {tag}" if tag else f"⚪ {day_label(day)}"
-            fields.append({"name": name[:256], "value": " ".join(f"`{t}`" for t in times)[:1024],
+            chips = " ".join(f"~~`{t}`~~" if sold_out else f"`{t}`" for t in times)
+            fields.append({"name": name[:256], "value": chips[:1024],
                            "inline": False})
         embed["fields"] = fields[:25]
-        if click:
+        if click and not sold_out:
             desc += f"\n[👉 예약하러 가기]({click})"
         embed["description"] = desc
-        png = render_table(theme or title, slots)
+        png = render_table(theme or title, slots, sold_out)
         if png:
             embed["image"] = {"url": "attachment://slots.png"}
     else:
@@ -233,6 +238,14 @@ def slot_ok(day: dt.date, hhmm: str, flt: dict, now: dt.datetime) -> bool:
     return dt.datetime.combine(day, dt.time(h, m), KST) > now
 
 
+SOLD_OUT_MIN_HOURS = 2   # 시작 2시간 안에 사라진 자리는 '예약 마감'으로 보고 매진 알림 안 함
+
+
+def _split(s: str) -> tuple[dt.date, str]:
+    d, t = s.split()
+    return dt.date.fromisoformat(d), t
+
+
 def check_once(cfg: dict, state: dict, dry_run: bool) -> dict:
     flt = cfg.get("filter", {})
     now = dt.datetime.now(KST)
@@ -264,11 +277,16 @@ def check_once(cfg: dict, state: dict, dry_run: bool) -> dict:
 
         prev = set(state.get(name, []))
         new = sorted(set(avail) - prev)
+        # 매진: 지난번엔 비어 있었는데 사라진 자리 (곧 시작이라 마감된 건 제외)
+        soon = now + dt.timedelta(hours=SOLD_OUT_MIN_HOURS)
+        gone = sorted(s for s in prev - set(avail) if slot_ok(*_split(s), flt, soon))
         new_state[name] = sorted(set(avail))
-        print(f"[{now:%H:%M:%S}] {name}: 빈자리 {len(avail)}개 (새로 생김 {len(new)}개)")
+        print(f"[{now:%H:%M:%S}] {name}: 빈자리 {len(avail)}개 (새로 생김 {len(new)}개, 매진 {len(gone)}개)")
 
         if new and not dry_run and not (first_run and os.environ.get("QUIET_FIRST_RUN")):
             notify(f"빈자리! {name}", "", booking_url(theme), slots=new, theme=name)
+        if gone and not dry_run and cfg.get("alerts", {}).get("sold_out", True):
+            notify(f"매진 {name}", "", booking_url(theme), slots=gone, theme=name, sold_out=True)
 
     return new_state
 
